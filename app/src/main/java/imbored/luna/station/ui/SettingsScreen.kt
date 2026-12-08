@@ -45,7 +45,7 @@ import imbored.luna.station.StationViewModel.Link
 import imbored.luna.station.StationViewModel.Screen
 
 /**
- * Settings: the connection to her PC, how this device behaves, and what the app is.
+ * Settings: the connection to the PC, how this device behaves, and what the app is.
  * Opened from the emblem's menu; back (the arrow or the phone's back) returns to the chat.
  */
 @Composable
@@ -88,7 +88,7 @@ fun SettingsScreen(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Luna's PC", color = LunaColors.Text)
+                        Text("PC", color = LunaColors.Text)
                         Text(s.host, color = LunaColors.Muted, fontSize = 13.sp)
                     }
                     Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
@@ -96,7 +96,7 @@ fun SettingsScreen(
                     Text(words, color = LunaColors.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f, fill = false))
                 }
                 TextButton(onClick = onCheck, enabled = s.link != Link.Checking) { Text("Check again") }
-                Text("Her certificate (SHA-256), to compare with the PC:", color = LunaColors.Muted, fontSize = 13.sp)
+                Text("Certificate fingerprint (SHA-256). It should match the one on the PC:", color = LunaColors.Muted, fontSize = 13.sp)
                 Text(s.fingerprint, color = LunaColors.Text, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                 OutlinedButton(onClick = onForget) {
                     Icon(painterResource(R.drawable.ic_link_off), contentDescription = null, tint = LunaColors.Pink, modifier = Modifier.size(18.dp))
@@ -111,30 +111,30 @@ fun SettingsScreen(
                     Choice("Phone", !roomStation) { onRoomStation(false) }
                 }
                 Text(
-                    if (roomStation) "Stays in one room, for whoever is there. Its camera can tell Luna who's talking to it and let her look when she asks, if the PC allows. Shows only what's said here."
-                    else "Yours, and goes with you. Shows your whole conversation with Luna, the PC's too, if the PC allows. The camera isn't used for her.",
+                    if (roomStation) "For a shared room. The chat shows only what's said on this device. If the PC allows it, the front camera takes a picture when someone taps the talk button, and when the PC requests one."
+                    else "For one person. If the PC allows it, the chat shows the full conversation, including what was said at the PC and on other devices. The camera is not used.",
                     color = LunaColors.Muted, fontSize = 13.sp,
                 )
                 // the PC's switches for this device (settings page, Relay stations) have the final say
                 val on = { b: Boolean? -> if (b == true) "on" else "off" }
                 Text(
-                    if (pc == null) "On the PC: not known yet (Check again above)."
-                    else if (roomStation) "On the PC: who's talking ${on(pc.presence)}, pictures when she asks ${on(pc.look)}."
-                    else "On the PC: your conversation here (Chat) ${on(pc.chat)}.",
+                    if (pc == null) "PC settings for this device: unknown. Tap Check again."
+                    else if (roomStation) "PC settings for this device: picture on talk ${on(pc.presence)}, pictures on request ${on(pc.look)}."
+                    else "PC settings for this device: chat sync ${on(pc.chat)}.",
                     color = LunaColors.Muted, fontSize = 13.sp,
                 )
                 if (roomStation && cameraDenied) Text(
-                    "Android isn't letting Luna use the camera. Allow it in Settings, Apps, Luna, Permissions.",
+                    "Camera permission is off. Turn it on in Android Settings, Apps, Luna, Permissions.",
                     color = LunaColors.Pink, fontSize = 13.sp,
                 )
-                Toggle("Play her voice", "Hear her answers here. Off: text only, and her portrait's mouth stays still.", voice, onVoice)
-                Toggle("Keep the screen on", "For a station on a stand. Uses more battery.", keepAwake, onKeepAwake)
-                Toggle("Open in Portrait", "Start on her portrait instead of the chat.", startPortrait, onStartPortrait)
+                Toggle("Voice", "Play spoken replies on this device. Off: text only, and the portrait's mouth doesn't move.", voice, onVoice)
+                Toggle("Keep the screen on", "For a device on a stand. Uses more battery.", keepAwake, onKeepAwake)
+                Toggle("Open in Portrait", "Start on the portrait view instead of the chat.", startPortrait, onStartPortrait)
             }
             Section("About") {
                 Text("Luna Station $version", color = LunaColors.Text)
                 Text(
-                    "Open source (MIT). It only ever talks to the PC it paired with.",
+                    "Open source (MIT). Connects only to the paired PC.",
                     color = LunaColors.Muted, fontSize = 13.sp,
                 )
                 // the one link out of the app: it opens your browser, the app itself never goes online
