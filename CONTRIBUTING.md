@@ -16,16 +16,19 @@ it that way.
 app/src/main/java/imbored/luna/station/
   MainActivity.kt        starts the app, picks the screen
   StationViewModel.kt    the app's state: pairing, the conversation, the mic, the link
+  ChatMerge.kt           folding Luna's chat log (Phone mode) into the conversation
   station/               talking to Luna
     PairLink.kt            reading the pairing link or a typed address
     LunaCa.kt              Luna's own certificate, and what it may vouch for
-    StationClient.kt       the station protocol (pair, say, talk, poll, clips, stop, answer)
+    StationClient.kt       the station protocol (pair, info, say, talk, poll, clips, stop,
+                           answer, look, chat, event streams)
     StationStore.kt        the saved pairing, encrypted with a Keystore key
   audio/                 the mic and the speaker
     Recorder.kt            records while you talk
     SpeechGate.kt          decides when you've stopped talking
     ClipPlayer.kt          plays her voice, clip by clip
     Wav.kt                 WAV in and out
+  camera/                Snapshot.kt: one picture from the front camera, for Luna
   ui/                    one file per screen, plus Common.kt, Theme.kt, EmblemMenu.kt
                          (the top-left menu) and Prefs.kt (this device's settings)
 app/src/test/            unit tests (pure logic only, no device needed)
@@ -47,9 +50,12 @@ area (the camera, say), it gets its own package beside `station/` and `audio/`.
   name, so pairing can never trigger a DNS lookup.
 - **No secrets in git.** Keystores, passwords, `local.properties` and build output stay out.
   `.gitignore` covers them; if you add a new kind of secret, add it there first.
-- **The mic is only on while the user is talking, the camera only while scanning.** Anything
-  that would change that needs the maintainer's yes first.
-- **Nothing stored that doesn't have to be.** The pairing is saved; the conversation is not.
+- **The mic is only on while the user is talking.** The camera only scans the pairing code
+  and, on a Room station with the PC's switches on, takes single pictures with the Camera mark
+  showing. Never in Phone mode, never video. Anything that would change that needs the
+  maintainer's yes first.
+- **Nothing stored that doesn't have to be.** The pairing is saved; the conversation and
+  pictures are not.
 
 ## Writing the code
 
@@ -82,7 +88,7 @@ in an issue for the maintainer to decide on. Don't change both sides in one go.
 - **Unit tests** for anything that's pure logic: parsing, certificates, audio maths.
   `./gradlew testDebugUnitTest`. A bug fixed there gets a test that would have caught it.
 - **The fake station** for everything that talks to Luna: `tools/fake_station.py` (setup is
-  in the README). It has words that trigger the awkward cases: `ask`, `slow`, `error`.
+  in the README). It has words that trigger the awkward cases: `ask`, `slow`, `error`, `look`.
 - **A real device** before calling it done. Wi-Fi, a real mic and a real speaker find things
   nothing else does.
 

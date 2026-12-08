@@ -3,9 +3,9 @@
 
     python3 tools/fake_station.py            # needs: pip install cryptography (segno for a QR)
 
-It speaks the same protocol as web/station.py in the Luna repo (pairing, /say, /talk,
-/turn, /clip, /stop, /answer) and answers with canned replies and short beeps instead
-of her voice. Recordings sent to /talk are saved, so you can listen to what the
+It speaks the same protocol as web/station.py in the Luna repo (pairing, /info, /say,
+/talk, /turn, /clip, /stop, /answer, /look, /chat) and answers with canned replies and
+short beeps instead of her voice. Recordings sent to /talk are saved, so you can listen to what the
 phone's mic actually sent.
 
 Her portrait (/portrait/) is a plain stand-in page; /playing is logged.
@@ -14,7 +14,13 @@ Things to type at it:
   ask     she asks a permission question first (Allow / Deny on the device)
   slow    a long, slow reply (to try Stop)
   error   the turn fails part way
+  look    she asks the device for a camera picture (Room station, with look on)
   anything else gets an echo.
+
+Pictures sent to /look are saved next to the recordings. The conversation is kept as a
+chat log for Phone mode's sync (GET /chat, /chat/events); type "pc: hello" at this
+terminal to add a line as if it were said at the PC. --no-camera and --no-chat turn
+the PC's switches off.
 
 It makes its own certificate authority (in ~/.cache/luna-fake-station), separate
 from Luna's, and remembers paired devices there across restarts, like Luna does: a device paired with this has to Forget and pair again for the real one.
@@ -36,6 +42,7 @@ import threading
 import time
 import wave
 import io
+import queue
 from urllib.parse import parse_qs, urlsplit
 
 COOKIE = "luna_station"
@@ -49,6 +56,13 @@ tokens = set()    # sha256 of paired devices' tokens, kept in devices.json like 
 turns = {}
 lock = threading.Lock()
 args = None
+
+chat = []         # the chat log: {"id", "role", "text", "source", "turn"}, oldest first
+chat_next = 1
+chat_subs = []    # queues of open /chat/events streams
+cam_subs = {}     # device token -> queues of open /portrait/events streams
+cam_asks = {}     # camera request id -> (device, expiry)
+CHAT_KEEP = 2000
 
 
 # --- certificates, made like Luna's -----------------------------------------------------
@@ -145,6 +159,56 @@ def beep(freq, seconds=0.35, rate=24000):
     return out.getvalue()
 
 
+# --- the chat log (station API 4) ------------------------------------------------------
+def chat_event(obj):
+    for q in list(chat_subs):
+        q.put(obj)
+
+
+def chat_add(role, text, source, turn=None, done=True):
+    """A new line in the log; a reply starts empty with done=False and grows by deltas."""
+    global chat_next
+    with lock:
+        line = {"id": chat_next, "role": role, "text": text, "source": source, "turn": turn}
+        if not done:
+            line["partial"] = True
+        chat_next += 1
+        chat.append(line)
+        del chat[:-CHAT_KEEP]
+    chat_event({"t": "message", **{k: v for k, v in line.items() if k != "partial"}, "done": done})
+    return line
+
+
+def chat_grow(line, piece):
+    with lock:
+        piece = " " + piece if line["text"] else piece
+        line["text"] += piece
+    chat_event({"t": "delta", "id": line["id"], "text": piece})
+
+
+def chat_end(line):
+    with lock:
+        line.pop("partial", None)
+        if not line["text"]:
+            chat.remove(line)
+    if line["text"]:
+        chat_event({"t": "message", **line, "done": True})
+    else:
+        chat_event({"t": "gone", "id": line["id"]})
+
+
+def ask_camera(device):
+    """Luna wants a look: a camera event to that device's /portrait/events streams."""
+    rid = secrets.token_urlsafe(6)
+    with lock:
+        cam_asks[rid] = (device, time.time() + 12)
+        subs = list(cam_subs.get(device, []))
+    for q in subs:
+        q.put({"t": "camera", "id": rid})
+    print(f"  asked for a camera picture ({rid}) on {len(subs)} stream(s)")
+    return bool(subs)
+
+
 class Turn:
     def __init__(self, device):
         self.id = secrets.token_urlsafe(8)
@@ -154,6 +218,7 @@ class Turn:
         self.done_at = 0.0
         self._answer = None
         self._asked = threading.Event()
+        self.line = None          # her reply in the chat log
 
     def view(self):
         return {"state": self.state, "heard": self.heard, "reply": " ".join(self.reply),
@@ -166,6 +231,8 @@ class Turn:
         self.state = "speaking"
         self.reply.append(sentence)
         self.clips.append(beep(freq))
+        if self.line:
+            chat_grow(self.line, sentence)
         return True
 
     def run(self, audio=None, text=None):
@@ -183,10 +250,16 @@ class Turn:
                 time.sleep(0.8)                          # Whisper's turn
                 self.heard = f"(fake: heard {detail}, saved as {path})"
                 print(f"  recording saved: {path} ({detail})")
+            if not self.typed:                           # typed lines went in with /say
+                chat_add("user", self.heard, "phone", self.id)
+                self.line = chat_add("assistant", "", "phone", self.id, done=False)
             self.state = "thinking"
             words = self.heard.lower() if self.typed else ""   # the keywords are for typing
             time.sleep(0.7)
-            if "ask" in words:
+            if "look" in words:
+                sent = ask_camera(self.device)
+                self.say("Let me have a look." if sent else "No camera stream is open to ask.", 587)
+            elif "ask" in words:
                 self.ask = {"kind": "file", "title": "Write ~/notes/test.txt?",
                             "body": "A test question from the fake station.\nNothing is written either way.", "warn": False}
                 self._asked.wait(ASK_SECONDS)
@@ -213,6 +286,8 @@ class Turn:
         except Exception as e:
             self.error = str(e)[:300]
         finally:
+            if self.line:
+                chat_end(self.line)
             self.state = "done"
             self.done_at = time.time()
 
@@ -290,6 +365,30 @@ def token_of(headers):
 
 
 class Station(Base):
+    def stream(self, subs):
+        """Server-sent events until the device goes away, with a ping every 10 s like Luna."""
+        q = queue.Queue()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        with lock:
+            subs.append(q)
+        try:
+            while True:
+                try:
+                    msg = f"data: {json.dumps(q.get(timeout=10))}\n\n"
+                except queue.Empty:
+                    msg = ": ping\n\n"
+                self.wfile.write(msg.encode())
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            with lock:
+                subs.remove(q)
+        self.close_connection = True
+
     def device(self):
         t = token_of(self.headers)
         return t if t and hashed(t) in tokens else None
@@ -320,6 +419,33 @@ class Station(Base):
         if url.path.startswith("/turn/"):
             t = self.turn(url.path[6:], device)
             return self.json(200, t.view()) if t else self.json(404, {"error": "no such turn"})
+        if url.path == "/info":
+            features = ["camera", "chat"]
+            return self.json(200, {"api": 4, "max_typed": MAX_TYPED, "features": features,
+                                   "camera": {"presence": args.camera, "look": args.camera},
+                                   "chat": args.chat})
+        if url.path == "/chat":
+            if not args.chat:
+                return self.json(403, {"error": "Chat sync is off on the PC.", "code": "chat_off"})
+            q = parse_qs(url.query)
+            n = min(max(int((q.get("limit") or ["50"])[0] or 50), 1), 200)
+            with lock:
+                lines = [dict(l) for l in chat]
+            if q.get("after"):
+                lines = [l for l in lines if l["id"] > int(q["after"][0])][:n]
+            else:
+                if q.get("before"):
+                    lines = [l for l in lines if l["id"] < int(q["before"][0])]
+                lines = lines[-n:]
+            return self.json(200, {"messages": lines})
+        if url.path == "/chat/events":
+            if not args.chat:
+                return self.json(403, {"error": "Chat sync is off on the PC.", "code": "chat_off"})
+            return self.stream(chat_subs)
+        if url.path == "/portrait/events":
+            with lock:
+                subs = cam_subs.setdefault(device, [])
+            return self.stream(subs)
         if url.path in ("/portrait", "/portrait/"):
             return self.send(200, FAKE_PORTRAIT, "text/html; charset=utf-8")
         if url.path.startswith("/clip/"):
@@ -366,8 +492,30 @@ class Station(Base):
                     return self.json(409, {"error": "she's still answering the last one"})
                 t = Turn(device)
                 turns[t.id] = t
+            if "text" in work:
+                chat_add("user", work["text"], "phone", t.id)
+                t.line = chat_add("assistant", "", "phone", t.id, done=False)
             threading.Thread(target=t.run, kwargs=work, daemon=True).start()
             return self.json(200, {"turn": t.id})
+        if url.path == "/look":
+            if self.headers.get("Content-Type") != "image/jpeg" or not body.startswith(b"\xff\xd8"):
+                return self.json(400, {"error": "send a JPEG", "code": "not_jpeg"})
+            if len(body) > 4 * 1024 * 1024:
+                return self.json(413, {"error": "too big", "code": "too_big"})
+            rid = (parse_qs(url.query).get("for") or [""])[0]
+            if rid:
+                with lock:
+                    who, until = cam_asks.pop(rid, (None, 0))
+                if who != device or until < time.time():
+                    return self.json(404, {"error": "that request has expired", "code": "expired"})
+            elif not args.camera:
+                return self.json(403, {"error": "The camera is off on the PC.", "code": "camera_off"})
+            n = len(os.listdir(args.recordings)) + 1
+            path = os.path.join(args.recordings, f"look-{n:03d}{'-asked' if rid else ''}.jpg")
+            with open(path, "wb") as f:
+                f.write(body)
+            print(f"  picture saved: {path} ({len(body) // 1024} KB, {'asked for' if rid else 'presence'})")
+            return self.json(200, {"ok": True})
         if url.path.startswith("/playing/"):
             tid, _, n = url.path[9:].partition("/")
             if not self.turn(tid, device):
@@ -424,6 +572,8 @@ def main():
     p.add_argument("--ip", help="address to put in the certificate and link (default: this PC's LAN address)")
     p.add_argument("--port", type=int, default=8793, help="station port; setup is one above (default 8793)")
     p.add_argument("--dir", default=os.path.expanduser("~/.cache/luna-fake-station"))
+    p.add_argument("--no-camera", dest="camera", action="store_false", help="the PC's camera switches off (presence and look)")
+    p.add_argument("--no-chat", dest="chat", action="store_false", help="the PC's Chat switch off")
     args = p.parse_args()
     ip = args.ip or lan_ip()
     args.recordings = os.path.join(args.dir, "recordings")
@@ -448,7 +598,11 @@ def main():
     new_code(ip)
     try:
         while True:
-            input("Press Enter for a new pairing code, Ctrl+C to quit.\n")
+            said = input("Press Enter for a new pairing code, type \"pc: words\" to say something at the PC, Ctrl+C to quit.\n")
+            if said.lower().startswith("pc:"):
+                chat_add("user", said[3:].strip(), "pc")
+                chat_add("assistant", "(the fake station heard that at the PC)", "pc")
+                continue
             new_code(ip)
     except (KeyboardInterrupt, EOFError):
         print("\nbye")

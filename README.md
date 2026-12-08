@@ -95,14 +95,29 @@ answers doesn't interrupt her.
 her words underneath. Her mouth moves with the voice playing on the device. The 3D is drawn by the
 device itself, so a slow tablet may struggle with it; Chat costs almost nothing.
 
+**Room station or phone:** Settings, **Used as**, says what the device is for.
+
+- **Room station** stays in one room, for whoever is there. The chat shows only what's said on
+  it. If the PC allows it (the device's switches on Luna's settings page, **Relay stations**),
+  its front camera takes one picture when someone starts talking, so Luna knows who it is, and
+  one when she asks to look. A **Camera** mark shows at the top while it's in use.
+- **Phone** is yours and goes with you. If the PC's **Chat** switch is on for it, the chat shows
+  your whole conversation with Luna, what was said at the PC and on other stations too, with
+  where each line came from. Scroll up for older lines. The camera isn't used for her.
+
+Both only work while the app is on screen.
+
 ## Privacy
 
 - The app only ever talks to the PC it paired with, on your home network.
 - The pairing token is encrypted with a key kept in the Android Keystore, and app backups are
   off, so it never leaves the device.
-- The conversation isn't stored on the device; closing the app clears it.
-- The camera is used for scanning the pairing code and nothing else. QR codes are read on the
-  device (with ZXing); no Google services, no analytics.
+- The conversation isn't stored on the device; closing the app clears it. In Phone mode it's
+  fetched again from the PC when the app opens.
+- The camera scans the pairing code. On a Room station it also takes single pictures for Luna,
+  only when the PC's switches for that device allow it, and always with the Camera mark showing.
+  Pictures go to your PC and nowhere else. It never films, and never runs in Phone mode.
+- QR codes are read on the device (with ZXing); no Google services, no analytics.
 
 ## Testing without Luna
 
@@ -117,7 +132,10 @@ python3 -m venv .venv
 ```
 
 Pair with the QR it prints. Type `ask` for a permission question, `slow` for a long reply to
-try Stop on, or `error` for a failed turn. It has its own certificate, so to go back to the real
+try Stop on, `error` for a failed turn, or `look` to have it ask a Room station for a picture
+(pictures are saved next to the recordings). Type `pc: hello` in its terminal to add a line as
+if said at the PC, for Phone mode's chat sync. `--no-camera` and `--no-chat` turn the PC's
+switches off. It has its own certificate, so to go back to the real
 Luna: Forget this PC, then pair with her again.
 
 ## Building

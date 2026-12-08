@@ -22,11 +22,17 @@ class Prefs(context: Context) {
     /**
      * How this device is used: a room station that stays put (its camera can later give her
      * presence in that room) or a phone that goes with you (camera only when you ask).
-     * The camera features aren't built yet; they'll read this. Phone by default.
+     * Room station: its camera can give Luna presence, if the PC allows; Phone: chat sync, if the
+     * PC allows, and the camera isn't used for her. Phone by default.
      */
     var roomStation: Boolean
         get() = p.getString("role", "phone") == "room"
         set(v) = p.edit().putString("role", if (v) "room" else "phone").apply()
+
+    /** The camera permission was asked for once already (when the PC first switched the camera on). */
+    var cameraAsked: Boolean
+        get() = p.getBoolean("camera_asked", false)
+        set(v) = p.edit().putBoolean("camera_asked", v).apply()
 
     /** Open in the Portrait view instead of Chat. */
     var startPortrait: Boolean

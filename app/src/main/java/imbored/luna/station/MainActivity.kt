@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
                             send = vm::send, talk = vm::talk, stop = vm::stop, answer = vm::answer,
                             check = vm::check, forget = vm::forget, leave = vm::leave, pairing = vm::portraitPairing,
                             attach = vm::attach, detach = vm::detach, voice = vm::setVoice,
+                            room = vm::setRoom, older = vm::older, cameraAnswered = vm::cameraAnswered,
                         ))
                     }
                 }

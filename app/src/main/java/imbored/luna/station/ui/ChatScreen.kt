@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +94,9 @@ class ChatActions(
     val attach: (Uri) -> Unit,
     val detach: () -> Unit,
     val voice: (Boolean) -> Unit,
+    val room: (Boolean) -> Unit,
+    val older: () -> Unit,
+    val cameraAnswered: () -> Unit,
 )
 
 /** The conversation, like a messaging app: your words on the right, hers on the left. */
@@ -137,12 +141,28 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
         val docs = a.docTypes + (if (a.docTypes.any { it.startsWith("text/") }) listOf("text/*") else emptyList())
         ((if (a.canSee != false) a.imageTypes else emptyList()) + docs).distinct().toTypedArray()
     }
+    // The camera, asked for once: the first time the PC switches it on for a room station.
+    // Asked again only from Android's own settings (Settings says so).
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { act.cameraAnswered() }
+    LaunchedEffect(chat.needCamera) {
+        if (chat.needCamera && !prefs.cameraAsked) {
+            prefs.cameraAsked = true
+            askCamera.launch(Manifest.permission.CAMERA)
+        }
+    }
     val list = rememberLazyListState()
+    // chat sync: at the top of what's loaded, load the lines before it (the list is reversed)
+    val atOldest by remember {
+        derivedStateOf { list.layoutInfo.visibleItemsInfo.lastOrNull()?.index == list.layoutInfo.totalItemsCount - 1 }
+    }
+    // (keyed on the size too: lines that still fit on the screen load the next page)
+    LaunchedEffect(atOldest, chat.synced, chat.messages.size) { if (atOldest && chat.synced) act.older() }
     // Newest at the bottom; the list is reversed, so item 0 is the newest. Follow it only
     // when you're already there, so reading back isn't yanked away. Your own message always jumps.
+    // Keyed on the newest bubble, not the count: older lines loading above don't move you.
     val last = chat.messages.lastOrNull()
-    LaunchedEffect(chat.messages.size) {
-        if (last?.mine == true || list.firstVisibleItemIndex <= 1) list.animateScrollToItem(0)
+    LaunchedEffect(last?.id) {
+        if ((last?.mine == true && last.from == null) || list.firstVisibleItemIndex <= 1) list.animateScrollToItem(0)
     }
 
     if (showSettings) {
@@ -151,7 +171,8 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
             keepAwake = keepAwake, onKeepAwake = { keepAwake = it; prefs.keepAwake = it },
             startPortrait = startPortrait, onStartPortrait = { startPortrait = it; prefs.startPortrait = it },
             voice = voice, onVoice = { voice = it; prefs.voice = it; act.voice(it) },
-            roomStation = roomStation, onRoomStation = { roomStation = it; prefs.roomStation = it },
+            roomStation = roomStation, onRoomStation = { roomStation = it; prefs.roomStation = it; act.room(it) },
+            pc = chat.pc, cameraDenied = chat.needCamera && prefs.cameraAsked,
             onCheck = act.check,
             onForget = { showInfo = true },
             onBack = { showSettings = false },
@@ -162,7 +183,7 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
         val fill = if (portrait) Modifier else Modifier.background(LunaColors.Background)
         Column(Modifier.fillMaxSize().then(fill).safeDrawingPadding()) {
             Header(
-                s, portrait, onSwitch = { portrait = it },
+                s, portrait, camera = chat.camera, onSwitch = { portrait = it },
                 onSettings = { showSettings = true },
                 onForget = { showInfo = true },
             )
@@ -256,7 +277,7 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
 }
 
 @Composable
-private fun Header(s: Screen.Paired, portrait: Boolean, onSwitch: (Boolean) -> Unit, onSettings: () -> Unit, onForget: () -> Unit) {
+private fun Header(s: Screen.Paired, portrait: Boolean, camera: Boolean, onSwitch: (Boolean) -> Unit, onSettings: () -> Unit, onForget: () -> Unit) {
     // The address and status dot that sat on the right are gone: the line below the header
     // still says when she can't be reached, and the emblem's menu and Settings show the connection.
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -267,6 +288,8 @@ private fun Header(s: Screen.Paired, portrait: Boolean, onSwitch: (Boolean) -> U
             Switch2("Chat", !portrait) { onSwitch(false) }
             Switch2("Portrait", portrait) { onSwitch(true) }
         }
+        // the camera in use (a picture for Luna): always shown, never hidden behind anything
+        if (camera) CameraMark(Modifier.align(Alignment.CenterEnd))
     }
     // The old header, before the switch was centred and the address dropped:
     // val (dot, words) = when (s.link) {
@@ -342,6 +365,18 @@ private fun Working(status: String, onStop: () -> Unit, modifier: Modifier = Mod
             colors = IconButtonDefaults.filledIconButtonColors(containerColor = LunaColors.Pink, contentColor = LunaColors.Background),
             modifier = Modifier.size(30.dp),
         ) { Icon(painterResource(R.drawable.ic_stop), contentDescription = "Stop", modifier = Modifier.size(16.dp)) }
+    }
+}
+
+/** Shown while the camera is taking a picture for Luna. */
+@Composable
+private fun CameraMark(modifier: Modifier = Modifier) {
+    Row(
+        modifier.clip(RoundedCornerShape(50)).background(LunaColors.Pink).padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(LunaColors.Background))
+        Text(" Camera", color = LunaColors.Background, fontSize = 12.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -469,6 +504,8 @@ private fun Bubble(m: Message, working: String? = null, onStop: () -> Unit = {})
                 .background(if (m.mine) LunaColors.Mine else LunaColors.Surface)
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
+            // chat sync: a line said somewhere else ("at the PC", "from kitchen")
+            m.from?.let { Text(it, color = LunaColors.Muted, fontSize = 11.sp, modifier = Modifier.padding(bottom = 2.dp)) }
             m.file?.let { name ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = if (m.text.isEmpty()) 0.dp else 4.dp)) {
                     Icon(painterResource(R.drawable.ic_attach), contentDescription = null, tint = LunaColors.Muted, modifier = Modifier.size(16.dp))

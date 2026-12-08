@@ -100,7 +100,15 @@ object StationClient {
         fun maxBytes(type: String) = if (isImage(type)) imageMaxBytes else docMaxBytes
     }
 
-    data class Info(val api: Int, val maxTyped: Int, val attachments: Attachments?)
+    /**
+     * [presence], [look]: which camera uses the PC has switched on for this device (api 3);
+     * [chat]: whether it may read the owner's conversation (chat sync, api 4). All off on a
+     * Luna too old to know them.
+     */
+    data class Info(
+        val api: Int, val maxTyped: Int, val attachments: Attachments?,
+        val presence: Boolean = false, val look: Boolean = false, val chat: Boolean = false,
+    )
 
     /** GET /info, or null from a Luna older than it (404): then there's no attach button. */
     fun info(p: Pairing): Info? {
@@ -111,6 +119,7 @@ object StationClient {
                     200 -> json(conn).let { j ->
                         val features = j.optJSONArray("features")?.let { a -> List(a.length()) { a.optString(it) } }.orEmpty()
                         val a = j.optJSONObject("attachments")?.takeIf { "attachments" in features }
+                        val cam = j.optJSONObject("camera")?.takeIf { "camera" in features }
                         Info(
                             api = j.optInt("api", 1),
                             maxTyped = j.optInt("max_typed", 2000),
@@ -126,6 +135,9 @@ object StationClient {
                                     docMaxBytes = doc.optLong("max_bytes", 2L shl 20),   // her default, if missing
                                 )
                             },
+                            presence = cam?.optBoolean("presence") == true,
+                            look = cam?.optBoolean("look") == true,
+                            chat = "chat" in features && j.optBoolean("chat"),
                         )
                     }
                     404 -> null
@@ -141,6 +153,138 @@ object StationClient {
     /** A list of types, as full MIME types ("jpeg" in the images list means image/jpeg). */
     private fun types(o: JSONObject, prefix: String): List<String> =
         o.optJSONArray("types")?.let { a -> List(a.length()) { i -> a.optString(i).let { t -> if ('/' in t) t else prefix + t } } }.orEmpty()
+
+    // --- the camera (api 3) ---------------------------------------------------------------
+
+    /**
+     * One camera picture (a JPEG): with [forId], the answer to Luna's request for a picture
+     * (it goes to the model); without, "who's here" when someone starts talking (matched
+     * against her face prints on the PC and dropped). Fails with a StationError carrying the
+     * station's code: "camera_off" (presence switched off), "expired" (a 404: the request is
+     * gone), "too_big", "not_jpeg".
+     */
+    fun look(p: Pairing, jpeg: ByteArray, forId: String? = null) {
+        val path = if (forId == null) "/look" else "/look?for=${java.net.URLEncoder.encode(forId, "UTF-8")}"
+        val conn = post(p, path, "image/jpeg", jpeg)
+        network(p.host) {
+            try {
+                conn.outputStream.use { it.write(jpeg) }
+                when (val code = conn.responseCode) {
+                    200 -> Unit
+                    401 -> throw NotPairedError()
+                    else -> {
+                        val j = json(conn)
+                        throw StationError(
+                            j.optString("error").ifEmpty { "Luna answered $code." },
+                            j.optString("code").takeIf { it.isNotEmpty() } ?: if (code == 404) "expired" else null,
+                        )
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    // --- chat sync (api 4) ----------------------------------------------------------------
+
+    /**
+     * One line of the owner's conversation, as Luna's chat log has it (GET /chat, /chat/events).
+     * [id] only goes up, in the order lines start; [source] is "pc" for the desk or a station's
+     * name; [turn] links a station's own /say or /talk (and the reply to it) to its turn id.
+     */
+    data class ChatLine(
+        val id: Long, val user: Boolean, val text: String, val source: String,
+        val turn: String?, val partial: Boolean,
+    )
+
+    fun chatLine(j: JSONObject) = ChatLine(
+        id = j.optLong("id"),
+        user = j.optString("role") == "user",
+        text = j.optString("text"),
+        source = j.optString("source"),
+        turn = if (j.isNull("turn")) null else j.optString("turn").ifEmpty { null },
+        partial = j.optBoolean("partial") || (j.has("done") && !j.optBoolean("done")),
+    )
+
+    /** GET /chat: the newest lines, or those [before] or [after] an id, oldest first. */
+    fun chat(p: Pairing, before: Long? = null, after: Long? = null, limit: Int = 50): List<ChatLine> {
+        val q = listOfNotNull(before?.let { "before=$it" }, after?.let { "after=$it" }, "limit=$limit").joinToString("&")
+        val conn = open(p.host, p.port, p.ca, "/chat?$q", p.token)
+        return network(p.host) {
+            try {
+                when (val code = conn.responseCode) {
+                    200 -> json(conn, 4 * 1024 * 1024).optJSONArray("messages")?.let { a ->
+                        List(a.length()) { chatLine(a.getJSONObject(it)) }
+                    }.orEmpty()
+                    401 -> throw NotPairedError()
+                    else -> json(conn).let { j ->
+                        throw StationError(j.optString("error").ifEmpty { "Luna answered $code." }, j.optString("code").takeIf { it.isNotEmpty() })
+                    }
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    /**
+     * A server-sent events stream from the station: GET /portrait/events (her portrait's
+     * events, and Luna's requests for a camera picture) or /chat/events. [run] blocks, calling
+     * its handler with each event's JSON on this thread, until the stream ends; [stop] (from any
+     * thread) closes it. The station pings every 10 seconds, so 30 seconds of silence is a
+     * dropped connection.
+     */
+    class Events(private val p: Pairing, private val path: String) {
+        @Volatile private var conn: HttpURLConnection? = null
+        @Volatile var stopped = false
+            private set
+
+        fun stop() {
+            stopped = true
+            conn?.disconnect()
+        }
+
+        fun run(onEvent: (JSONObject) -> Unit) {
+            if (stopped) return
+            val c = StationClient.open(p.host, p.port, p.ca, path, p.token).apply {
+                readTimeout = 30000
+                setRequestProperty("Accept", "text/event-stream")
+            }
+            conn = c
+            StationClient.network(p.host) {
+                try {
+                    when (val code = c.responseCode) {
+                        200 -> Unit
+                        401 -> throw NotPairedError()
+                        else -> StationClient.json(c).let { j ->
+                            throw StationError(j.optString("error").ifEmpty { "Luna answered $code." }, j.optString("code").takeIf { it.isNotEmpty() })
+                        }
+                    }
+                    c.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                        val data = StringBuilder()
+                        while (!stopped) {
+                            val line = r.readLine() ?: break
+                            when {
+                                line.isEmpty() -> if (data.isNotEmpty()) {
+                                    val event = try { JSONObject(data.toString()) } catch (e: Exception) { null }
+                                    data.clear()
+                                    event?.let(onEvent)
+                                }
+                                line.startsWith("data:") -> {
+                                    if (data.isNotEmpty()) data.append('\n')
+                                    data.append(line.removePrefix("data:").removePrefix(" "))
+                                }
+                                // ": ping" comments and any other field: nothing to do
+                            }
+                        }
+                    }
+                } finally {
+                    c.disconnect()
+                }
+            }
+        }
+    }
 
     // --- turns ---------------------------------------------------------------------------
 
@@ -279,9 +423,9 @@ object StationClient {
             readTimeout = 30000          // a recording upload over weak Wi-Fi
         }
 
-    private fun json(conn: HttpURLConnection): JSONObject {
+    private fun json(conn: HttpURLConnection, max: Int = 64 * 1024): JSONObject {
         val stream = (if (conn.responseCode >= 400) conn.errorStream else conn.inputStream) ?: return JSONObject()
-        val text = stream.use { String(readCapped(it, 64 * 1024)) }
+        val text = stream.use { String(readCapped(it, max)) }
         return try { JSONObject(text) } catch (e: Exception) { JSONObject() }
     }
 

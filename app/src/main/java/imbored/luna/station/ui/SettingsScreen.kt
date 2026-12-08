@@ -59,6 +59,8 @@ fun SettingsScreen(
     onVoice: (Boolean) -> Unit,
     roomStation: Boolean,
     onRoomStation: (Boolean) -> Unit,
+    pc: imbored.luna.station.station.StationClient.Info?,    // what the PC allows this device (GET /info)
+    cameraDenied: Boolean,                                    // the camera is wanted and Android said no
     onCheck: () -> Unit,
     onForget: () -> Unit,
     onBack: () -> Unit,
@@ -109,9 +111,21 @@ fun SettingsScreen(
                     Choice("Phone", !roomStation) { onRoomStation(false) }
                 }
                 Text(
-                    if (roomStation) "Stays in one room. Her camera will be able to look when someone talks to it, so she knows who's there (coming soon)."
-                    else "Goes with you. The camera is only used when you ask (camera features coming soon).",
+                    if (roomStation) "Stays in one room, for whoever is there. Its camera can tell Luna who's talking to it and let her look when she asks, if the PC allows. Shows only what's said here."
+                    else "Yours, and goes with you. Shows your whole conversation with Luna, the PC's too, if the PC allows. The camera isn't used for her.",
                     color = LunaColors.Muted, fontSize = 13.sp,
+                )
+                // the PC's switches for this device (settings page, Relay stations) have the final say
+                val on = { b: Boolean? -> if (b == true) "on" else "off" }
+                Text(
+                    if (pc == null) "On the PC: not known yet (Check again above)."
+                    else if (roomStation) "On the PC: who's talking ${on(pc.presence)}, pictures when she asks ${on(pc.look)}."
+                    else "On the PC: your conversation here (Chat) ${on(pc.chat)}.",
+                    color = LunaColors.Muted, fontSize = 13.sp,
+                )
+                if (roomStation && cameraDenied) Text(
+                    "Android isn't letting Luna use the camera. Allow it in Settings, Apps, Luna, Permissions.",
+                    color = LunaColors.Pink, fontSize = 13.sp,
                 )
                 Toggle("Play her voice", "Hear her answers here. Off: text only, and her portrait's mouth stays still.", voice, onVoice)
                 Toggle("Keep the screen on", "For a station on a stand. Uses more battery.", keepAwake, onKeepAwake)
