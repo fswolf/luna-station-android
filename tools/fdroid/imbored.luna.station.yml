@@ -12,14 +12,14 @@ RepoType: git
 Repo: https://github.com/fswolf/luna-station-android.git
 
 Builds:
-  - versionName: 0.6.3
-    versionCode: 603
-    commit: v0.6.3
+  - versionName: 0.7.1
+    versionCode: 701
+    commit: v0.7.1
     subdir: app
     gradle:
       - yes
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 0.6.3
-CurrentVersionCode: 603
+CurrentVersion: 0.7.1
+CurrentVersionCode: 701
