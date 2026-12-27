@@ -20,6 +20,7 @@ object StationClient {
     private const val COOKIE = "luna_station"
     private const val MAX_CA_BYTES = 64 * 1024
     private const val MAX_CLIP_BYTES = 16 * 1024 * 1024
+    private const val MAX_TEXT_BYTES = 4 * 1024 * 1024      // a turn or a page of the chat log
 
     /** Step 1: the authority's certificate, from the plain-HTTP setup port. */
     fun fetchCa(link: PairLink): X509Certificate {
@@ -214,7 +215,7 @@ object StationClient {
         return network(p.host) {
             try {
                 when (val code = conn.responseCode) {
-                    200 -> json(conn, 4 * 1024 * 1024).optJSONArray("messages")?.let { a ->
+                    200 -> json(conn, MAX_TEXT_BYTES).optJSONArray("messages")?.let { a ->
                         List(a.length()) { chatLine(a.getJSONObject(it)) }
                     }.orEmpty()
                     401 -> throw NotPairedError()
@@ -356,9 +357,12 @@ object StationClient {
         return network(p.host) {
             try {
                 when (val code = conn.responseCode) {
-                    200 -> json(conn).let { j ->
+                    // a long reply is far over the usual 64 KB (Python sends non-Latin letters as 6 bytes)
+                    200 -> json(conn, MAX_TEXT_BYTES).let { j ->
                         Turn(
-                            state = j.optString("state"),
+                            // no state: an answer that couldn't be read. An error, so the turn ends
+                            // after enough of them instead of waiting forever.
+                            state = j.optString("state").ifEmpty { throw StationError("Couldn't read Luna's answer.") },
                             heard = if (j.isNull("heard")) null else j.optString("heard"),
                             reply = j.optString("reply"),
                             clips = j.optInt("clips"),

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -20,6 +21,8 @@ import imbored.luna.station.station.StationClient
 import imbored.luna.station.station.StationError
 import imbored.luna.station.station.StationStore
 import imbored.luna.station.ui.Prefs
+import imbored.luna.station.ui.clearPortraitCookie
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -70,6 +73,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         // chat sync (ChatMerge): the line's id in Luna's chat log, this device's turn it belongs
         // to, whether her reply is still being written, and where a line from elsewhere was said
         val srv: Long? = null, val turn: String? = null, val partial: Boolean = false, val from: String? = null,
+        val failed: Boolean = false,         // never reached Luna: marked "Not sent"
     )
 
     /** A file picked to go with the next message (its bytes stay in the view model). */
@@ -84,6 +88,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         val ask: StationClient.Ask? = null,
         val attachments: StationClient.Attachments? = null,   // what this Luna takes; null: no attach button
         val picked: Picked? = null,
+        val unsent: String? = null,          // words that couldn't be sent, on their way back to the text box
         val pc: StationClient.Info? = null,  // what the PC allows this device (camera, chat); null: not known yet
         val camera: Boolean = false,         // a picture is being taken right now: the on-screen mark
         val needCamera: Boolean = false,     // the camera is wanted and Android hasn't allowed it yet
@@ -104,6 +109,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
     private var recorder: Recorder? = null
     private var turnJob: Job? = null
     private var turnId: String? = null
+    private var retry: Job? = null          // the next quiet check, while the PC can't be reached
     private var checking = false            // all of these are only touched on the main thread
     private var nextId = 0
     private var file: StationClient.Attachment? = null    // the picked file's bytes, sent with the next message
@@ -176,12 +182,23 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Called whenever the conversation comes to the front, and from the info box. */
     fun check() {
-        val p = pairing ?: return
         front = true
         streams()                  // back on screen: reopen what was open, with what /info said last
-        if (checking) return
+        check(quiet = false)
+    }
+
+    /**
+     * Is the PC there, and what does it allow? While it isn't, and the app is on screen, this
+     * asks again every [RETRY_MS]: a tablet on a stand finds the PC by itself when it comes back.
+     * [quiet]: the app's own retry, so the screen doesn't flip to "Checking" each time.
+     */
+    private fun check(quiet: Boolean) {
+        val p = pairing ?: return
+        if (checking || !front) return
+        retry?.cancel()
         checking = true
-        _screen.value = paired(p, Link.Checking)
+        val before = (_screen.value as? Screen.Paired)?.link
+        if (!quiet) _screen.value = paired(p, Link.Checking)
         viewModelScope.launch {
             val link = try {
                 when (val r = withContext(Dispatchers.IO) { StationClient.check(p) }) {
@@ -194,13 +211,24 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 checking = false
             }
-            if (pairing == p) _screen.value = paired(p, link)
-            if (link == Link.Connected) learn(p)
+            // paired anew while this one was out: the new PC's own check was turned away, so do it now
+            if (pairing != p) return@launch check(quiet = true)
+            _screen.value = paired(p, link)
+            // back after being away: "Can't reach Luna" under the chat isn't true any more
+            if (link == Link.Connected && before is Link.Down) _chat.update { it.copy(note = null) }
+            val learned = link != Link.Connected || learn(p)
+            if (front && pairing == p && (link is Link.Down || !learned)) {
+                retry?.cancel()
+                retry = viewModelScope.launch { delay(RETRY_MS); check(quiet = true) }
+            }
         }
     }
 
-    /** What this Luna can take (GET /info). An older Luna, or a failed look: no attach button. */
-    private suspend fun learn(p: Pairing) {
+    /**
+     * What this Luna can take (GET /info). An older Luna: no attach button. False when the
+     * asking failed: what she said last stays, and [check] tries again.
+     */
+    private suspend fun learn(p: Pairing): Boolean {
         val info = try {
             withContext(Dispatchers.IO) { StationClient.info(p) }.also {
                 // logcat (tag LunaStation): why there is or isn't a paperclip
@@ -208,13 +236,14 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
             }
         } catch (e: Exception) {
             android.util.Log.w("LunaStation", "GET /info failed: ${e.message ?: e.javaClass.simpleName}")
-            null
+            return false
         }
-        if (pairing != p) return
+        if (pairing != p) return true
         this.info = info
         if (info?.presence == true) presenceOff = false
         _chat.update { it.copy(attachments = info?.attachments, pc = info, needCamera = cameraWanted() && !cameraAllowed()) }
         streams()
+        return true
     }
 
     // --- the two modes, and the streams they keep open ----------------------------------------
@@ -421,7 +450,9 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         turnJob?.cancel()          // the old turn must not write into the cleared conversation
         finish(null)
         store.clear()
+        clearPortraitCookie()
         file = null
+        pending = null
         pairing = null
         info = null
         presenceOff = false
@@ -440,11 +471,22 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         if ((words.isEmpty() && f == null) || _chat.value.busy || recorder != null) return
         player.hush()
         file = null
+        val picked = _chat.value.picked
         _chat.update { it.copy(picked = null) }
-        begin(Message(nextId++, mine = true, text = words, file = f?.name)) {
+        begin(
+            Message(nextId++, mine = true, text = words, file = f?.name),
+            unsent = {
+                // back where they came from, to send again
+                if (file == null) { file = f; _chat.update { it.copy(picked = picked) } }
+                _chat.update { it.copy(unsent = words.ifEmpty { null }) }
+            },
+        ) {
             if (f == null) StationClient.say(p, words) else StationClient.say(p, words, f)
         }
     }
+
+    /** The text box has the unsent words back (ChatScreen). */
+    fun tookUnsent() = _chat.update { it.copy(unsent = null) }
 
     /**
      * A file picked to go with the next message. Checked here against what Luna said she takes
@@ -560,6 +602,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
     fun leave() {
         recorder?.cancel()
         front = false
+        retry?.cancel()
         streams()
     }
 
@@ -579,19 +622,31 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { runCatching { StationClient.answer(p, id, allow) } }
     }
 
-    private fun begin(mine: Message, start: () -> String) {
+    /** Sends one message and follows her answer. [unsent]: called when it didn't get there. */
+    private fun begin(mine: Message, unsent: () -> Unit = {}, start: () -> String) {
         val p = pairing ?: return
-        _chat.update { it.copy(messages = it.messages + mine, busy = true, status = "Sending", note = null) }
+        // an earlier one marked "Not sent" goes now: its words went back to the box
+        _chat.update { it.copy(messages = it.messages.filterNot { m -> m.failed } + mine, busy = true, status = "Sending", note = null) }
         pending = mine.id
         turnJob = viewModelScope.launch {
             val id = try {
                 withContext(Dispatchers.IO) { start() }
+            } catch (e: CancellationException) {
+                throw e                    // Forget: nothing of it goes into the cleared conversation
             } catch (e: Exception) {
                 pending = null
-                edit(mine.id) { if (it.waiting) it.copy(text = "(not sent)", waiting = false) else it }
-                return@launch finish(problem(e))
+                // chat sync already brought it back: it did get there, only the answer to it was lost
+                if (_chat.value.messages.none { it.id == mine.id && it.srv != null }) {
+                    edit(mine.id) { it.copy(text = if (it.waiting) "(voice message)" else it.text, waiting = false, failed = true) }
+                    unsent()
+                }
+                finish(problem(e))
+                if (e !is NotPairedError) check(quiet = true)      // is the PC gone? Then keep looking for it
+                return@launch
             }
             pending = null
+            // it got through, so she's there: get the paperclip and chat sync back too
+            if ((_screen.value as? Screen.Paired)?.link is Link.Down) check(quiet = true)
             own += id
             _chat.update { it.copy(messages = ChatMerge.adopt(it.messages, mine.id, id)) }
             turnId = id
@@ -603,6 +658,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun follow(p: Pairing, id: String, mineId: Int) {
         var played = 0
         var lost = 0
+        var answered = SystemClock.elapsedRealtime()     // the last time the PC answered
         var herId: Int? = null
         while (viewModelScope.isActive) {
             delay(350)
@@ -611,10 +667,16 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: NotPairedError) {
                 return finish(problem(e))
             } catch (e: Exception) {
-                if (++lost > 40) return finish("Lost touch with Luna. Is the PC awake?")
+                // by the clock: with the PC off, one failed poll can take 5 s. And never on the first
+                // few, which is all there is to see after the phone was asleep.
+                if (++lost > 3 && SystemClock.elapsedRealtime() - answered > LOST_MS) {
+                    finish("Lost touch with Luna. Is the PC awake?")
+                    return check(quiet = true)
+                }
                 continue
             }
             lost = 0
+            answered = SystemClock.elapsedRealtime()
             if (t == null) return finish(null)        // forgotten on the PC: nothing more to show
             t.heard?.let { heard ->
                 edit(mineId) { if (it.waiting) it.copy(text = heard.ifEmpty { "(didn't catch that)" }, waiting = false) else it }
@@ -680,5 +742,13 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         recorder?.cancel()
         player.close()
+    }
+
+    private companion object {
+        /** Between two looks for a PC that's off. A failed look takes up to 5 s itself. */
+        const val RETRY_MS = 15_000L
+
+        /** A turn is given up after this long without a word from the PC. */
+        const val LOST_MS = 30_000L
     }
 }

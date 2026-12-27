@@ -53,6 +53,10 @@ private const val TAG = "LunaPortrait"
  * port, with a certificate signed by the authority this device paired with. Anything else is
  * cancelled, and links never leave her page.
  *
+ * The page needs the pairing token as a cookie, and the WebView keeps its cookies in a plain
+ * file. So the cookie is there only while the portrait shows: [clearPortraitCookie] deletes it
+ * when it closes, on Forget, and when the app starts (it may have been killed with it open).
+ *
  * Nothing here fails quietly. SSL decisions, load errors, HTTP errors and the page's console
  * go to logcat under [TAG], the first two also on screen. A debug build is inspectable from the
  * PC: chrome://inspect in Chrome with the phone on USB.
@@ -66,12 +70,14 @@ fun PortraitView(p: Pairing, modifier: Modifier = Modifier) {
     }
     val web = remember(p) { makeWebView(host.context, p) }
     DisposableEffect(web) {
+        setPortraitCookie(p)      // here, not in makeWebView: always after the last portrait's cleanup
         host.addView(web, FrameLayout.LayoutParams(0, 0))
         onDispose {
             // Leaving the view closes her event stream: an unwatched portrait costs the PC nothing.
             host.removeView(web)
             web.stopLoading()
             web.destroy()
+            clearPortraitCookie()
         }
     }
     // An empty box where the portrait goes; the WebView underneath follows its bounds.
@@ -89,17 +95,29 @@ fun PortraitView(p: Pairing, modifier: Modifier = Modifier) {
     )
 }
 
+private fun originOf(p: Pairing) = "https://${if (p.host.contains(':')) "[${p.host}]" else p.host}:${p.port}"
+
+private fun setPortraitCookie(p: Pairing) = CookieManager.getInstance().run {
+    setAcceptCookie(true)
+    // Path=/ so the cookie goes with /portrait/ and everything under it
+    setCookie(originOf(p), "luna_station=${p.token}; Path=/; Secure")
+}
+
+/** Deletes the token from the WebView's cookie file. Main thread; the portrait sets it again when it opens. */
+fun clearPortraitCookie() {
+    try {
+        val cookies = CookieManager.getInstance()
+        cookies.removeAllCookies { cookies.flush() }      // flush: off the disk now, not in half a minute
+    } catch (e: Exception) {
+        Log.w(TAG, "couldn't clear the cookie: ${e.message}")   // no WebView on this device: no cookie either
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")   // the portrait is a script; only her page ever loads
 private fun makeWebView(ctx: Context, p: Pairing): WebView {
-    val origin = "https://${if (p.host.contains(':')) "[${p.host}]" else p.host}:${p.port}"
+    val origin = originOf(p)
     val debuggable = (ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
     if (debuggable) WebView.setWebContentsDebuggingEnabled(true)   // chrome://inspect on the PC, phone on USB
-    CookieManager.getInstance().apply {
-        setAcceptCookie(true)
-        // Path=/ so the cookie goes with /portrait/ and everything under it
-        setCookie(origin, "luna_station=${p.token}; Path=/; Secure")
-        flush()
-    }
     return WebView(ctx).apply {
         setBackgroundColor(LunaColors.Background.toArgb())
         settings.javaScriptEnabled = true

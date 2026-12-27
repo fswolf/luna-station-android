@@ -14,6 +14,7 @@ Things to type at it:
   ask     she asks a permission question first (Allow / Deny on the device)
   slow    a long, slow reply (to try Stop)
   error   the turn fails part way
+  cyrillic  a reply too long for 64 KB of JSON (non-Latin letters are 6 bytes each)
   look    she asks the device for a camera picture (Room station, with look on)
   anything else gets an echo.
 
@@ -271,6 +272,8 @@ class Turn:
                 time.sleep(0.6)
                 self.error = "a pretend failure from the fake station"
                 return
+            elif "cyrillic" in words:
+                self.say("\u0410\u0431\u0432\u0433 " * 3000, 440)
             elif "slow" in words:
                 for i in range(12):
                     if not self.say(f"Slow sentence {i + 1} of 12.", 330 + 40 * i):

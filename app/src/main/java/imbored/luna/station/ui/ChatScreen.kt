@@ -2,6 +2,7 @@ package imbored.luna.station.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.RepeatMode
@@ -97,17 +98,24 @@ class ChatActions(
     val room: (Boolean) -> Unit,
     val older: () -> Unit,
     val cameraAnswered: () -> Unit,
+    val tookUnsent: () -> Unit,
 )
 
 /** The conversation, like a messaging app: your words on the right, hers on the left. */
 @Composable
 fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
-    // Back in front: is she still there? Going away: close the mic.
+    // Back in front: is she still there? Going away: close the mic. Turning the device round
+    // also pauses the activity, but nobody left: what's being said goes on being recorded.
+    val activity = LocalActivity.current
     LifecycleResumeEffect(Unit) {
         act.check()
-        onPauseOrDispose { act.leave() }
+        onPauseOrDispose { if (activity?.isChangingConfigurations != true) act.leave() }
     }
     var text by rememberSaveable { mutableStateOf("") }
+    // a message that couldn't be sent: its words come back, before anything typed since
+    LaunchedEffect(chat.unsent) {
+        chat.unsent?.let { text = if (text.isBlank()) it else "$it\n$text"; act.tookUnsent() }
+    }
     var showInfo by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val prefs = remember { Prefs(context) }
@@ -187,9 +195,11 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
                 onSettings = { showSettings = true },
                 onForget = { showInfo = true },
             )
+            // the header already says why she can't be reached: not the same line twice
+            val note = chat.note?.takeIf { it != (s.link as? Link.Down)?.why } ?: micNote
             val pairing = act.pairing()
             if (portrait && pairing != null) {
-                PortraitPane(pairing, chat, onMic = mic, onStop = act.stop, onAnswer = act.answer, note = chat.note ?: micNote)
+                PortraitPane(pairing, chat, onMic = mic, onStop = act.stop, onAnswer = act.answer, note = note)
             } else {
                 LazyColumn(
                     state = list,
@@ -203,7 +213,7 @@ fun ChatScreen(s: Screen.Paired, chat: Chat, act: ChatActions) {
                         Bubble(it, working = if (chat.busy && it === last && !it.mine) chat.status else null, onStop = act.stop)
                     }
                 }
-                (chat.note ?: micNote)?.let { Line(it, LunaColors.Pink) }
+                note?.let { Line(it, LunaColors.Pink) }
                 if (chat.busy && last?.mine != false) {
                     // no reply bubble yet (sending, hearing you): the same line and stop button, under the list
                     Working(chat.status, act.stop, Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
@@ -521,6 +531,7 @@ private fun Bubble(m: Message, working: String? = null, onStop: () -> Unit = {})
                 lineHeight = 22.sp,
             )
             if (m.cut) Text("stopped", color = LunaColors.Muted, fontSize = 11.sp)
+            if (m.failed) Text("Not sent", color = LunaColors.Pink, fontSize = 11.sp)
             if (working != null) Working(working, onStop, Modifier.align(Alignment.End).padding(top = 6.dp))
         }
     }

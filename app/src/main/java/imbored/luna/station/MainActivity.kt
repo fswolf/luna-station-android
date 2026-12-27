@@ -1,9 +1,11 @@
 package imbored.luna.station
 
+import android.graphics.Color
 import android.os.Bundle
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.toArgb
@@ -19,6 +21,8 @@ import imbored.luna.station.ui.ScanScreen
 import imbored.luna.station.ui.TypeCodeScreen
 import imbored.luna.station.ui.UnpairedScreen
 import imbored.luna.station.ui.WorkingScreen
+import imbored.luna.station.ui.clearPortraitCookie
+import java.io.File
 
 /**
  * The one activity: shows whichever screen the view model says.
@@ -35,7 +39,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // the app is always dark, so light bar icons, whatever the phone's own theme
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        // a token cookie left by a portrait that never got to close. Only if a WebView ever ran
+        // here (its folder exists): waking the WebView up for nothing would slow the start.
+        if (File(dataDir, "app_webview").exists()) clearPortraitCookie()
         portraitHost = FrameLayout(this)
         val compose = ComposeView(this)
         setContentView(FrameLayout(this).apply {
@@ -59,6 +67,7 @@ class MainActivity : ComponentActivity() {
                             check = vm::check, forget = vm::forget, leave = vm::leave, pairing = vm::portraitPairing,
                             attach = vm::attach, detach = vm::detach, voice = vm::setVoice,
                             room = vm::setRoom, older = vm::older, cameraAnswered = vm::cameraAnswered,
+                            tookUnsent = vm::tookUnsent,
                         ))
                     }
                 }
