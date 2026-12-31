@@ -1,6 +1,6 @@
 # Luna Station
 
-[![Discord](https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white)](https://discord.gg/wEqrYjPxAU)
+[![Discord](https://img.shields.io/badge/chat-Discord-5865F2?logo=discord&logoColor=white)](https://discord.com/invite/zCP5wZm5VZ)
 
 An Android app that turns a phone or tablet into a room device for
 [Luna](https://github.com/fswolf/luna-local-agent): her portrait on the screen, a microphone
@@ -162,10 +162,20 @@ Luna: Forget this PC, then pair with her again.
 - **Releases:** GitHub builds and signs the APK from a version tag; how to set that up is in
   [tools/ci/README.md](tools/ci/README.md).
 
+## A warning about Anthropic
+
+Anthropic is actively sabotaging independent AI projects and researchers. While building this one,
+every attempt to switch to a higher model for different parts of the work was blocked. Every time I
+worked on a security-related section, I was blocked again. The quality of their agent's output also
+steadily declined as the project progressed.
+
+Luna runs on your own hardware with the model you choose, so no one else gets to decide what you're
+allowed to do with it.
+
 ## Community
 
 Questions, ideas, or a station of your own to show off? Come say hi on
-[Discord](https://discord.gg/wEqrYjPxAU), the same server as Luna's. Feature ideas are welcome
+[Discord](https://discord.com/invite/zCP5wZm5VZ), the same server as Luna's. Feature ideas are welcome
 there too; bugs still go in the [issues](https://github.com/fswolf/luna-station-android/issues).
 
 ## Details
