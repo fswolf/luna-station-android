@@ -37,7 +37,12 @@ of testing.
 
 ## Installing
 
-There's no store listing; the app is installed from its APK file.
+[<img src="https://f-droid.org/badge/get-it-on.png" alt="Get it on F-Droid" height="80">](https://f-droid.org/packages/imbored.luna.station)
+
+**From F-Droid:** search for "Luna Station" in the F-Droid app, or tap the badge. Updates arrive
+there by themselves, usually a few days after a release here.
+
+**From GitHub,** as an APK file:
 
 1. Get the APK: download `luna-station-<version>.apk` from this repo's
    [Releases](../../releases) page, or build it yourself (below).
@@ -46,6 +51,10 @@ There's no store listing; the app is installed from its APK file.
    - **Fire tablets:** Settings, Security and Privacy, **Apps from Unknown Sources**, then
      allow the app you're opening the APK with.
 3. Or, with the device connected for debugging: `adb install app-debug.apk`.
+
+**Pick one and stay with it.** F-Droid signs the app with its own key, so Android won't update a
+GitHub copy from F-Droid, or the other way round. To switch, uninstall the app, install the other
+one and pair again.
 
 ## Pairing
 
