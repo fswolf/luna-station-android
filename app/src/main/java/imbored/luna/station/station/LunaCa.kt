@@ -76,8 +76,10 @@ object LunaCa {
     }
 }
 
-/** Something went wrong in a way the person can act on; the message says how. */
-/** [code]: the station's own code for it, when it sent one ("camera_off", "chat_off"...). */
+/**
+ * Something went wrong in a way the person can act on; the message says how.
+ * [code]: the station's own code for it, when it sent one ("camera_off", "chat_off"...).
+ */
 open class StationError(message: String, val code: String? = null) : Exception(message)
 
 /** Luna no longer knows this device's token: it was unpaired on the PC. */

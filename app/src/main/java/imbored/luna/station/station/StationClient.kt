@@ -17,7 +17,7 @@ import javax.net.ssl.SSLException
  * Plain HttpURLConnection for now; the turn loop in the next phase may move to OkHttp.
  */
 object StationClient {
-    private const val COOKIE = "luna_station"
+    const val COOKIE = "luna_station"       // the pairing token's name, for the portrait too
     private const val MAX_CA_BYTES = 64 * 1024
     private const val MAX_CLIP_BYTES = 16 * 1024 * 1024
     private const val MAX_TEXT_BYTES = 4 * 1024 * 1024      // a turn or a page of the chat log
@@ -29,6 +29,7 @@ object StationClient {
             conn.connectTimeout = 5000
             conn.readTimeout = 10000
             conn.instanceFollowRedirects = false
+            conn.useCaches = false           // PortraitFiles' cache is for the whole app: never for this
             try {
                 if (conn.responseCode != 200) throw StationError("Luna's setup page answered ${conn.responseCode}. Is \"Relay stations\" switched on?")
                 val bytes = conn.inputStream.use { readCapped(it, MAX_CA_BYTES + 1) }

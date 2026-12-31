@@ -17,6 +17,7 @@ import imbored.luna.station.station.LunaCa
 import imbored.luna.station.station.NotPairedError
 import imbored.luna.station.station.PairLink
 import imbored.luna.station.station.Pairing
+import imbored.luna.station.station.PortraitFiles
 import imbored.luna.station.station.StationClient
 import imbored.luna.station.station.StationError
 import imbored.luna.station.station.StationStore
@@ -451,6 +452,7 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
         finish(null)
         store.clear()
         clearPortraitCookie()
+        viewModelScope.launch(Dispatchers.IO) { PortraitFiles.clearCache(getApplication()) }
         file = null
         pending = null
         pairing = null

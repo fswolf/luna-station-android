@@ -22,6 +22,7 @@ app/src/main/java/imbored/luna/station/
     LunaCa.kt              Luna's own certificate, and what it may vouch for
     StationClient.kt       the station protocol (pair, info, say, talk, poll, clips, stop,
                            answer, look, chat, event streams)
+    PortraitFiles.kt       the portrait page's files, fetched for its WebView, and their cache
     StationStore.kt        the saved pairing, encrypted with a Keystore key
   audio/                 the mic and the speaker
     Recorder.kt            records while you talk

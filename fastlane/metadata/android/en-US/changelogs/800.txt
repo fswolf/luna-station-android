@@ -1,0 +1,1 @@
+Portrait loads faster and opens again from a cache

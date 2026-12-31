@@ -29,6 +29,8 @@ import androidx.activity.compose.LocalActivity
 import imbored.luna.station.MainActivity
 import imbored.luna.station.station.LunaCa
 import imbored.luna.station.station.Pairing
+import imbored.luna.station.station.PortraitFiles
+import imbored.luna.station.station.StationClient
 import java.net.URI
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -48,8 +50,10 @@ private const val TAG = "LunaPortrait"
  * pane is; the Compose column goes see-through there (ChatScreen). Touches that nothing in
  * Compose claims fall through to it.
  *
- * The WebView has its own certificate checks and doesn't know Luna's authority, so every
- * TLS error lands in [LunaClient.onReceivedSslError]: it goes ahead only for her address and
+ * Her files come through the app's own HTTPS, which knows Luna's authority
+ * ([LunaClient.shouldInterceptRequest], station/PortraitFiles.kt). The WebView connects by itself
+ * only for her live events, for what the page posts, and when the app's own fetch failed. It has
+ * its own certificate checks and doesn't know that authority, so there every TLS error lands in [LunaClient.onReceivedSslError]: it goes ahead only for her address and
  * port, with a certificate signed by the authority this device paired with. Anything else is
  * cancelled, and links never leave her page.
  *
@@ -76,6 +80,7 @@ fun PortraitView(p: Pairing, modifier: Modifier = Modifier) {
             // Leaving the view closes her event stream: an unwatched portrait costs the PC nothing.
             host.removeView(web)
             web.stopLoading()
+            (web.webViewClient as? LunaClient)?.close()
             web.destroy()
             clearPortraitCookie()
         }
@@ -100,7 +105,7 @@ private fun originOf(p: Pairing) = "https://${if (p.host.contains(':')) "[${p.ho
 private fun setPortraitCookie(p: Pairing) = CookieManager.getInstance().run {
     setAcceptCookie(true)
     // Path=/ so the cookie goes with /portrait/ and everything under it
-    setCookie(originOf(p), "luna_station=${p.token}; Path=/; Secure")
+    setCookie(originOf(p), "${StationClient.COOKIE}=${p.token}; Path=/; Secure")
 }
 
 /** Deletes the token from the WebView's cookie file. Main thread; the portrait sets it again when it opens. */
@@ -125,7 +130,7 @@ private fun makeWebView(ctx: Context, p: Pairing): WebView {
         settings.mediaPlaybackRequiresUserGesture = false  // her portrait sounds
         settings.allowFileAccess = false
         settings.allowContentAccess = false
-        webViewClient = LunaClient(p, debuggable)
+        webViewClient = LunaClient(p, PortraitFiles(ctx, p), debuggable)
         webChromeClient = LunaChrome()
         // Not loaded until the view has a size: the page sizes her canvas from innerWidth and
         // innerHeight the moment its script runs, and the view is 0 by 0 until the pane is placed.
@@ -152,7 +157,44 @@ private class LunaChrome : WebChromeClient() {
     }
 }
 
-private class LunaClient(private val p: Pairing, private val debug: Boolean) : WebViewClient() {
+private class LunaClient(private val p: Pairing, private val files: PortraitFiles, private val debug: Boolean) : WebViewClient() {
+
+    fun close() = files.close()
+
+    /**
+     * Her files, fetched by the app (PortraitFiles). Null leaves a request to the WebView: another
+     * address, a POST (there's no way to get at its body), and these two, because of how the WebView
+     * reads a stream it's given:
+     * - her events: it waits until a whole buffer is full before it passes anything on, so a mood
+     *   or an outfit would show up long after it happened.
+     * - part of a file, from the middle: it skips to that part itself, even in an answer that
+     *   already starts there.
+     *
+     * Runs on a thread of the WebView's, not the main one.
+     */
+    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+        val url = request.url.toString()
+        val asked = request.requestHeaders.orEmpty()
+        if (request.method != "GET" || !sameServer(url) || request.url.path == "/portrait/events") return null
+        val range = asked.entries.firstOrNull { it.key.equals("Range", ignoreCase = true) }?.value
+        if (range != null && range != "bytes=0-") return null
+        return try {
+            val r = files.get(url, asked)
+            // The page itself refused (unpaired, an older Luna): the WebView asks again and
+            // onReceivedHttpError says why. And it can't be given a redirect, only follow one itself.
+            if (r.status in 300..399 || (request.isForMainFrame && r.status !in 200..299)) {
+                r.body.close()
+                Log.i(TAG, "file ${r.status} $url: left to the WebView")
+                return null
+            }
+            Log.i(TAG, "file ${r.status} ${if (r.cached) "from the cache" else "from Luna"}: $url")
+            WebResourceResponse(r.type, r.charset, r.status, r.reason, r.headers, r.body)
+        } catch (e: Exception) {
+            // the WebView tries it itself, and says on the screen what's wrong (onReceivedSslError, onReceivedError)
+            Log.w(TAG, "file failed, left to the WebView: $url: ${e.message ?: e.javaClass.simpleName}")
+            null
+        }
+    }
 
     // Lint wants every SSL error cancelled. This one is: proceed() only for Luna's own address with
     // a certificate signed by the authority this device paired with, checked by whyNotLuna().

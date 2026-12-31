@@ -123,6 +123,8 @@ Both only work while the app is on screen.
   off, so it never leaves the device. The Portrait page needs it as a cookie, which Android's
   web view keeps in the app's private storage while the portrait is open. It's deleted when the
   portrait closes, when you forget the PC, and when the app starts.
+- The portrait's 3D model and pictures are kept in the app's cache, so opening it again within the
+  hour is quick. Forgetting the PC deletes them.
 - The conversation isn't stored on the device; closing the app clears it. In Phone mode it's
   fetched again from the PC when the app opens.
 - The camera scans the pairing code. On a Room station it also takes single pictures for Luna,
